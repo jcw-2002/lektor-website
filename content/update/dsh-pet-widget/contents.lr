@@ -1,0 +1,53 @@
+title: 大肥鱼桌宠（dsh-pet）挂件更新简介
+---
+summary: 站点右下角新增可拖拽的大肥鱼桌宠：114 条透明 WebP 动图、点击回应、抛掷物理、右键菜单、108 条动作选择、睡觉与节日彩蛋、折叠胶囊。素材取自开源项目 PC2005-cloud/dsh-pet，挂件本体为零依赖原生 JS。
+---
+pub_date: 2026-12-05
+---
+author: jcw
+---
+body:
+
+#### text-block ####
+text:
+
+> 项目路径：`f:\program\blog\lektor-website`
+> 挂件目录：`assets\live2d\dsh-pet`（与 Live2D 看板娘同目录）
+
+## 一、本次更新内容
+
+右下角新增了「大肥鱼」桌宠挂件，纯静态、零依赖、不联网：
+
+1. **114 条动画**：素材取自开源项目 `PC2005-cloud/dsh-pet`（代码 MIT，素材限非商业），只借用动画，不引入它的 Electron 框架与接口。
+2. **格式转换**：源素材是带 Alpha 的 WebM，WebKit（Safari / iOS）不解 alpha 通道会显示黑底方块，全部转成透明 WebP 动图（8fps / 80 帧 / 210×194，单条平均 338KB），用 `<img>` 渲染。
+3. **交互**：点它会随机回应并冒台词、按一声鸭叫；按住可拖走，松手带初速度飞出并弹跳落地；右键（手机长按）出菜单；菜单里可以选 108 条动作（带搜索）、让它睡觉、开观音效、归位、折成小鲸鱼胶囊。
+4. **记忆**：位置、折叠状态、音效开关存 `localStorage`，刷新后保持。
+5. **路径迁移**：挂件从 `assets/static/dsh-pet/` 挪到 `assets/live2d/dsh-pet/`，页面资源统一走 `/live2d/dsh-pet/...`。
+
+## 二、实现要点
+
+- **动作表代码生成**：`change/convert_all.py` 里的 `ACTIONS` 表是唯一数据源，`--emit` 会在标记行之间同时改写模板的 114 个 `data-anim-*` 属性和脚本里的分组 / 台词 / 时长 / 中文名四张表。时长由 WebP 实际帧数算出，不写死。
+- **切换不闪白**：两层 `<img>` 交叉淡入，`onload` 后才交换 `is-active`；用 token 丢弃快速连点产生的过期回调。
+- **兼容 PJAX**：挂件节点放在 `#pjax-container` 之外，切页时不被销毁；脚本再用 `data-ready` 兜一层防重复初始化。
+- **路径稳定**：所有资源走 Lektor 的 `|asseturl`，输出根相对路径并带缓存戳，在 404 页被任意深度 URL 返回时也不会 404。
+
+## 三、涉及文件
+
+| 文件 | 改动 |
+|------|------|
+| `assets/live2d/dsh-pet/dsh-pet.js` | 新增：挂件逻辑（动作表、交叉淡入、拖拽物理、菜单、选动作面板、睡觉、折叠、持久化），约 1100 行 / 38KB |
+| `assets/live2d/dsh-pet/dsh-pet.css` | 新增：挂件样式，约 400 行 / 10KB |
+| `assets/live2d/dsh-pet/media/` | 新增：114 条透明 WebP 动图 + `idle.png` 海报，共 37.6MB |
+| `assets/live2d/dsh-pet/sound/` | 新增：点击音效 `click-duck.wav`（30KB） |
+| `templates/dsh-pet.html` | 新增：挂件 DOM 与动作清单（生成区，勿手改） |
+| `templates/layout.html` | 引入 `/live2d/dsh-pet/dsh-pet.css` 与 `dsh-pet.js`，并在 `</body>` 前 include 挂件模板 |
+| `change/convert_all.py` | 新增/修改：素材批量转换与 `--emit` 代码生成的输出路径指向新目录 |
+
+## 四、可调参数与后续
+
+- **加动作**：在 `convert_all.py` 的 `ACTIONS` 里加一行 → 跑脚本转素材 → 跑 `--emit`。手工改生成的表会被覆盖。
+- **体积 / 流畅度**：`convert_all.py` 顶部 `FPS`、`QUALITY`、`COMPRESSION` 与滤镜链里的裁切窗口。
+- **节日与台词**：`dsh-pet.js` 的 `FESTIVALS`（`MM-DD → 动作键`）、`SLEEP_LINES`。
+- **复位**：菜单「归位」，或清掉 `localStorage` 的 `dsh-pet:v1`。
+- **待清理**：迁移前的 `assets/static/dsh-pet/` 旧副本还没删，确认新路径后建议删除，否则构建会多复制一份 37MB。
+- **待补充**：吃播按饭点优先选餐、闲置自动入睡、菜单「看看余额」目前只是装饰动画，未接后端。

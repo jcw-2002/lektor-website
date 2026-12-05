@@ -1,0 +1,172 @@
+{#
+  大肥鱼桌宠（dsh-pet）挂件 —— 由 layout.html 在 </body> 前 include。
+
+  · 出处：GitHub 项目 PC2005-cloud/dsh-pet（代码 MIT；动画素材仅限开源 / 非商业使用）。
+    这里只复用它的动画素材，没有引入它的 Electron/DSH 插件框架、后端通信与 Live2D SDK。
+  · 动画素材已从 .webm（VP9 + Alpha）转成透明背景 WebP 动图（8fps / 80 帧 / 210×194），
+    用 <img> 渲染，因此 macOS Safari / iOS 上不会出现黑底方块（WebKit 不解 webm 的 alpha 通道）。
+  · 这些挂件节点刻意放在 #pjax-container 之外：PJAX 无刷新切页时 body 不重建，
+    宠物不会被销毁、也不会重复初始化（dsh-pet.js 里还有一层 data-ready 防护）。
+  · 资源统一走 |asseturl（= |url + 资源缓存戳），输出根相对路径，
+    在任意层级的子页面、以及被 Nginx error_page 以任意深度返回的 404 页上都不会 404。
+  · 动作清单由 change/convert_all.py 的映射表生成（键名即 media/ 下的文件名，
+    必须全小写：HTML 属性名会被解析器小写化，别用 camelCase）。
+    加动作：在映射表里加一行 → 跑脚本转素材 → 跑 --emit 重新生成本清单与 JS 动作表。
+#}
+{# ===== 动作清单开始：由 change/convert_all.py --emit 生成，勿手改 ===== #}
+{% set pet_anims = [
+  'idle',
+  'dianji-kaixin',
+  'dianji-haixiu',
+  'dianji-shengqi',
+  'dianji-naoyang',
+  'dianji-huishou',
+  'look',
+  'drag',
+  'sleep-in',
+  'sleep-loop',
+  'sleep-out',
+  'xiaqi-chenmian',
+  'haqian',
+  'shenlanyao',
+  'dakeshui-jingxing',
+  'beixia-yitiao',
+  'hengga',
+  'yaoshan-naliang',
+  'zhaojingzi',
+  'qiaoji-zhuomian',
+  'xiadun-yasuo',
+  'xuanzhuan-zhanshi',
+  'piaofu-tabu',
+  'chenjian-shuaya',
+  'qingkuai-jilu',
+  'huanzhuang-shise',
+  'weiba-paida',
+  'tupaopao',
+  'pingkong-shenghua',
+  'hudie-huanrao',
+  'dongwu-huanrao',
+  'xiao-youling',
+  'bian-gezi',
+  'tiaoyue-zhuasui',
+  'nvpu-liyi',
+  'chi-zaocan',
+  'chi-wucan',
+  'chi-wancan',
+  'chi-baifan',
+  'chi-wanfan',
+  'chi-fantuan',
+  'chi-lingshi',
+  'touchi-beizhuazhu',
+  'chi-tangyuan',
+  'chi-jiaozi',
+  'chi-zongzi',
+  'chi-niangao',
+  'chi-qingtuan',
+  'chi-tanghulu',
+  'chi-dazhaxie',
+  'chi-xigua',
+  'chi-bingqilin',
+  'chi-labazhou',
+  'chi-chongyanggao',
+  'chi-changshoumian',
+  'shuan-huoguo',
+  'chi-token',
+  'qidai-kaifan',
+  'chi-shenme',
+  'sanqiu-paojie',
+  'wan-mofang',
+  'wan-qiche',
+  'puke-moshu',
+  'chou-tuoluo',
+  'ti-jianzi',
+  'wan-shuiqiang',
+  'wan-youxi-qiji',
+  'xia-wuziqi',
+  'lu-mao',
+  'chui-qiqiu',
+  'chui-dizi',
+  'tiqin-yanzou',
+  'keai-zhaiwu',
+  'yaobaiwu',
+  'nvpu-wu',
+  'wushi-tou',
+  'dangqiuqian',
+  'qi-muma',
+  'zuozhuan-benpao',
+  'ceshen-jizaopao',
+  'kaixin-xiaopao',
+  'pangxie-zoulu',
+  'lanjing-xianshi',
+  'xie-daima',
+  'gongzuo-manglu',
+  'gongzuo-qingdian',
+  'gongzuo-sikao',
+  'gongzuo-tanqi',
+  'gongzuo-duobu',
+  'gongzuo-qingzhu',
+  'zhongqiu-yuebing',
+  'chazhuyu-shangju',
+  'chuanzhen-qiqiao',
+  'fang-yanhua',
+  'fang-kongmingdeng',
+  'fang-hedeng',
+  'fang-fengzheng',
+  'shou-hongbao',
+  'xie-fuzi',
+  'dui-xueren',
+  'shengdanshu',
+  'chai-liwu',
+  'nanguadeng',
+  'beiluoye-yanmo',
+  'yue-jindai',
+  'yue-manyi',
+  'yue-ruchang',
+  'yue-shujin',
+  'yue-kongruxi',
+  'yue-busheng',
+  'mutter-cazhuo',
+  'mutter-fadai',
+  'mutter-duiping',
+  'mutter-shendu'
+] %}
+{# ===== 动作清单结束 ===== #}
+<div id="dsh-pet" class="dsh-pet" role="group" aria-label="大肥鱼桌宠"
+  data-poster="{{ '/live2d/dsh-pet/media/idle.png'|asseturl }}"
+  data-sound="{{ '/live2d/dsh-pet/sound/click-duck.wav'|asseturl }}"
+  {%- for name in pet_anims %}
+  data-anim-{{ name }}="{{ ('/live2d/dsh-pet/media/' ~ name ~ '.webp')|asseturl }}"
+  {%- endfor %}>
+  <div class="dsh-pet__stack">
+    <img class="dsh-pet__frame dsh-pet__frame--front is-active"
+      src="{{ '/live2d/dsh-pet/media/idle.png'|asseturl }}"
+      alt="大肥鱼桌宠" draggable="false">
+    <img class="dsh-pet__frame dsh-pet__frame--back" alt="" aria-hidden="true" draggable="false">
+  </div>
+  <p class="dsh-pet__bubble" aria-live="polite"></p>
+  {# 右键 / 长按菜单：按钮由 dsh-pet.js 按 data-pet-act 分发；「节日限定」当天没有节日时隐藏 #}
+  <ul class="dsh-pet__menu" role="menu" aria-label="大肥鱼菜单" hidden>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="pat">摸摸头</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="pick">选动作…</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="eat">吃点什么</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="play">玩耍一下</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="work">写代码去</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="festival" hidden>节日限定</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="mutter">碎碎念</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="balance">看看余额</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="sleep">睡觉</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="sound">音效：开</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="reset">归位</button></li>
+    <li role="none"><button type="button" role="menuitem" data-pet-act="collapse">折叠</button></li>
+  </ul>
+  {# 选动作面板：列表由 dsh-pet.js 按动作表生成，这里只留容器 #}
+  <div class="dsh-pet__picker" role="dialog" aria-label="选择动作" hidden>
+    <input class="dsh-pet__picker-search" type="search" placeholder="搜索动作…"
+      aria-label="搜索动作" autocomplete="off">
+    <div class="dsh-pet__picker-list"></div>
+  </div>
+  <button class="dsh-pet__toggle" type="button" title="折叠大肥鱼"
+    aria-label="折叠大肥鱼桌宠" aria-expanded="true">×</button>
+  <button class="dsh-pet__restore" type="button" title="大肥鱼"
+    aria-label="显示大肥鱼桌宠">🐳</button>
+</div>

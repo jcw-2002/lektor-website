@@ -1,0 +1,223 @@
+_model: section-page
+---
+title: 大肥鱼桌宠：把 Electron 桌宠做成 114 个动画的静态网页挂件
+---
+summary: 站里新增了右下角的大肥鱼桌宠：114 条动画、可拖拽抛掷、右键菜单、选动作面板、折叠胶囊。记录素材从 webm(VP9+Alpha) 转透明 WebP 的完整参数、动作表的代码生成方式，以及如何避开 WebKit 的 alpha 坑和 PJAX 的重载坑。
+---
+category: 博客
+---
+root_path: /program/
+---
+pub_date: 2026-12-05
+---
+author: jcw
+---
+body:
+
+右下角多了一个大肥鱼。点它会转头回应你，按住能拖走、松手会带着初速度甩出去、落地弹两下；右键（手机上是长按）出菜单，可以选 108 个动作、让它睡觉、关音效、或者折成一个小鲸鱼胶囊收起来。
+
+这篇文章记录它是怎么来的：素材从哪来、为什么要转一遍格式、动作表为什么是代码生成的，以及挂在 PJAX 站点上要避开哪些坑。
+
+## 一、项目来源
+
+动画素材来自 GitHub 项目 [`PC2005-cloud/dsh-pet`](https://github.com/PC2005-cloud/dsh-pet) —— 一个跑在桌面上的小鲸鱼桌宠，形态是 Electron 应用 + DSH 插件。
+
+授权需要说清楚：
+
+| 部分 | 授权 |
+|------|------|
+| 代码 | MIT |
+| 动画素材 | 仅限开源 / 非商业使用 |
+
+我只借用了它 `assets/webm/` 下的动画素材，**没有**引入它的 Electron 主进程、窗口定位、托盘、IPC 与后端通信代码。原因很直接：那套东西解决的是"在操作系统桌面上开一个透明窗口、按显示器 DPI 摆位置、和宿主进程通信"，和"在网页右下角画一张动图"没有一行是复用的。真正能跨过来的只有素材本身。
+
+所以站点上的这个挂件是纯前端实现：一个 `<div>`、两张 `<img>`、一份 CSS、一份原生 JS，不装依赖、不打包、不联网。
+
+## 二、素材转换：webm(VP9+Alpha) 到透明 WebP 动图
+
+上游素材是 114 条 `640×360` 的 WebM，VP9 编码并带 alpha 侧通道。
+
+第一个问题出在浏览器兼容上：**WebKit 不解 WebM 的 alpha 通道**。同样的 `<video>`，Chrome 上是透明背景的小鲸鱼，Safari 和所有 iOS 浏览器上是一个黑底方块。这不是配置问题，是解码器压根不支持。
+
+于是全部转成动态 WebP，用 `<img>` 渲染 —— 动态 WebP 在 Safari、iOS、Chrome 上都能正确走透明通道，而且 `<img>` 比 `<canvas>` + 逐帧解码省事得多。
+
+转换参数（`change/convert_all.py`）：
+
+```text
+输入：640×360 WebM，VP9 + Alpha，原始 10fps / 100 帧
+滤镜链：
+  fps=8                                   # 10fps 降到 8fps，肉眼几乎无差
+  scale=362:204:flags=lanczos             # 缩放
+  crop=210:194:58:4                       # 统一裁切窗口
+  lut=a=if(lt(val,12),0, if(lt(val,80),64,
+        if(lt(val,160),128, if(lt(val,224),192,255))))
+输出：动态 WebP，-q:v 60，-compression_level 6
+```
+
+几个参数背后都是踩过的坑：
+
+**1. 必须显式写 `-c:v libvpx-vp9`。** 不让 ffmpeg 自己猜输入编码，它就不会去解析 VP9 的 alpha 侧通道，输出的是黑底不透明帧。
+
+**2. 所有动作共用同一个裁切窗口。** `210×194`、偏移 `(58, 4)`，尺寸和偏移都取偶数 —— yuv420 色度下采样会让奇数坐标挪半像素，切换动作时角色会抖一下。共用窗口还保证了 114 个动作之间不会"跳位、变大小"。
+
+**3. alpha 阶梯量化省掉约三分之一的体积。** 上游所谓"透明"区域其实不是 alpha=0，而是一片 alpha≈1 的噪声，整片编码白白吃掉 1/3 码流。把 `<12` 压成 0，其余归到 5 档（64/128/192/255），在 210px 宽显示到 180px 时看不出台阶。
+
+**4. 8fps / 80 帧 / q=60 是体积和流畅度的平衡点。** 10fps + 252px 宽单条要 900KB；现在 8fps + 210px 宽单条约 330KB。
+
+最终产物：
+
+| 项目 | 数值 |
+|------|------|
+| 动作条数 | 114 条 |
+| 单条体积 | 168KB ~ 489KB，平均 338KB |
+| 总体积 | 37.6MB |
+| 规格 | 8fps / 80 帧 / 210×194 |
+
+37.6MB 听着大，但**首屏只请求两张图**：`idle.png`（静态海报，38KB）和 `idle.webp`（待机动图）。其余 113 条的动作地址只写在根节点的 `data-anim-*` 属性里，`play()` 到哪条才把哪条塞进 `<img>`，浏览器按需加载、按 URL 缓存。不预加载是有意的 —— 为了一个装饰性挂件拉 37MB 是灾难。
+
+## 三、动作表是代码生成的，不是手写的
+
+114 条动作，每条都要有：动作键名、所属分组、随机台词、动画时长、中文显示名。五份数据手工同步必然出错，所以 `convert_all.py` 里维护**唯一一份** `ACTIONS` 表：
+
+```python
+# (上游 webm 名, 英文键名, 分组, 台词)
+ACTIONS = [
+    ('待机呼吸休闲', 'idle', 'idle', []),
+    ('点击回应-开心跃动', 'dianji-kaixin', 'click',
+     ['嘿嘿，被你摸到啦~', '今天也要开心哦！', '摸摸头，收到啦']),
+    ('睡觉-开始', 'sleep-in', 'sleep', ['好困……我先睡一会儿。']),
+    # ... 111 条
+]
+```
+
+跑一条命令 `python change/convert_all.py --emit`，它会在两处文件的标记行之间做替换：
+
+- `templates/dsh-pet.html` 的 `{# ===== 动作清单开始 #}` 到 `{# ===== 动作清单结束 #}`：生成 `pet_anims` 列表，用来输出 114 个 `data-anim-*` 属性；
+- `assets/live2d/dsh-pet/dsh-pet.js` 的 `/* ===== 动作表开始 */` 到 `/* ===== 动作表结束 */`：生成 `GROUPS`（分组）、`LINES`（台词）、`DUR`（时长）、`NAMES`（中文名）四张表。
+
+其中 `DUR` 不是拍脑袋填的，而是逐个读 WebP 的帧数再除 FPS：
+
+```python
+n = Image.open(os.path.join(OUT, slug + '.webp')).n_frames
+dur_rows.append("    '%s': %d" % (slug, int(round(n * 1000.0 / FPS))))
+```
+
+上游有几条动作只有 5 秒，一律按 10 秒算的话，动画播完了还挂在屏幕上，或者没播完就被切回待机。`--emit` 结束还会自检：节日表里引用的动作键必须都在 `ACTIONS` 里，否则当场报错，不会等到线上点了没反应才发现。
+
+加动作的完整流程因此变成三步：`ACTIONS` 加一行 → 跑脚本转素材 → 跑 `--emit` 重新生成清单和动作表。手工改生成的表会在下次 `--emit` 时被覆盖，所以两处标记区都写了"勿手改"。
+
+## 四、挂件本体：两层 img 交叉淡入
+
+切换动作最忌讳直接改 `src`：动图重新解码的那一瞬间会闪白、闪空。所以用两张 `<img>` 叠在一起，一张可见一张备用：
+
+```js
+function paint(name) {
+  var hi = 1 - activeIdx;
+  var img = frames[hi];
+  var token = ++paintToken;
+
+  function swap() {
+    if (token !== paintToken) return;      // 快速连点时丢弃过期回调
+    img.classList.add('is-active');        // 新帧淡入
+    frames[activeIdx].classList.remove('is-active');
+    activeIdx = hi;
+  }
+
+  if (frameSrc[hi] === url && img.complete) { swap(); return; }
+  frameSrc[hi] = url;
+  img.onload = function () { img.onload = null; swap(); };
+  img.src = url;
+}
+```
+
+`paintToken` 这层是为了防抖：用户快速连点，多个 `onload` 会排队回来，只有最后一次的 `swap` 有效。CSS 侧只做 `opacity` 过渡（0.2s linear），配合 `pointer-events: none` 保证图片本身不拦事件。
+
+## 五、挂在 PJAX 站点上的两个坑
+
+站点正文是 Lektor 静态页 + PJAX 局部替换 `#pjax-container`。挂件必须放在这个容器**之外**：
+
+```html
+{% include 'dsh-pet.html' %}
+<script src="{{ '/live2d/dsh-pet/dsh-pet.js'|asseturl }}"></script>
+```
+
+放在里面的话，每次切页 DOM 被重建，宠物被销毁又重建，正在播的动作、拖到的位置、展开的菜单全部清零。放在外面则一次初始化，切页时它原地不动 —— 这也是"宠物跟着你逛站点"的手感来源。
+
+第二层保险是脚本自己加的：
+
+```js
+if (!root || root.getAttribute('data-ready') === '1') return;
+root.setAttribute('data-ready', '1');
+```
+
+万一某些页面重复引入了脚本（或者以后接了别的加载器），也不会初始化出两个实例、绑两套事件。
+
+第三个坑是路径。站点的 404 页会被 Nginx 的 `error_page` 以任意深度 URL 返回（`/a/b/c/` 也会拿到那份 HTML），相对路径在那种页面里全部指错地方。所以所有资源都走 Lektor 的 `|asseturl`：输出根相对路径并自动加缓存戳。
+
+## 六、交互都做了什么
+
+| 能力 | 实现要点 |
+|------|----------|
+| 待机 | `idle.webp` 自身无限循环；闲置 24~50 秒随机来个日常小动作或东张西望 |
+| 点击回应 | 从 `GROUPS.click` 五条里随机挑，配台词气泡 + 一声鸭叫 |
+| 拖拽抛掷 | Pointer Events + 指针捕获；松手按初速度抛，重力 2600px/s²、反弹系数 0.42、摩擦 0.86，撞到视口边缘反向减速，落地吸附"地面" |
+| 菜单 | 右键或触屏长按 520ms 弹出；宠物贴视口顶部时自动改成向下弹 |
+| 选动作面板 | 由 `GROUPS` + `NAMES` 动态生成 8 个分组共 108 条，带搜索过滤和空态提示 |
+| 睡觉 | 三段式 `sleep-in → sleep-loop → sleep-out`，点击任意处唤醒 |
+| 节日 | `FESTIVALS` 里按 `MM-DD` 查表挑动作，当天没有节日就把「节日限定」按钮藏掉 |
+| 折叠 | 收成 34px 的鲸鱼胶囊（`width` 同步收窄，否则 180px 的透明区域会挡住正文点击） |
+| 记忆 | 位置、折叠状态、音效开关、朝向写 `localStorage`，刷新后保持 |
+
+菜单里的「看看余额」目前是纯装饰（播个动画 + 一句台词），没有接后端。这个挂件刻意不联网：零请求、零依赖、断网也照常动。
+
+## 七、目录从 static 挪到 live2d
+
+最初放在 `assets/static/dsh-pet/`，后来挪到了 `assets/live2d/dsh-pet/` —— 和 Live2D 看板娘做邻居，两个"右下角/左下角的家伙"的资源和模板集中在一处。
+
+Lektor 的 `assets/` 是按原目录结构输出到站点根的，所以 `assets/live2d/dsh-pet/` 对应 URL `/live2d/dsh-pet/`。改路径一共四处：
+
+| 文件 | 改动 |
+|------|------|
+| `templates/layout.html` | CSS、JS 两处引用改成 `/live2d/dsh-pet/...` |
+| `templates/dsh-pet.html` | `data-poster`、`data-sound`、`data-anim-*` 前缀、首帧 `<img src>` 共四行 |
+| `change/convert_all.py` | `OUT`（素材输出目录）、`SCRIPT`（`--emit` 目标）两个常量 |
+
+后两个常量最容易漏，漏了就会在下次转素材时把文件写回老目录，页面却读新目录 —— 表现是"改了没生效"。
+
+验证方式是真的跑一次构建：
+
+```text
+<link rel="stylesheet" href="/live2d/dsh-pet/dsh-pet.css?h=29523db9">
+data-poster="/live2d/dsh-pet/media/idle.png?h=ce169733"
+data-sound="/live2d/dsh-pet/sound/click-duck.wav?h=44db3dbc"
+```
+
+`media/` 115 个文件、`sound/click-duck.wav` 都出现在构建产物的 `/live2d/dsh-pet/` 下。
+
+## 八、涉及文件
+
+| 文件 | 说明 |
+|------|------|
+| `assets/live2d/dsh-pet/dsh-pet.js` | 挂件逻辑：动作表、渲染、拖拽物理、菜单、面板、睡觉、折叠、持久化（约 1100 行 / 38KB） |
+| `assets/live2d/dsh-pet/dsh-pet.css` | 挂件样式：定位、交叉淡入、气泡、菜单、面板、折叠态、窄屏与 `prefers-reduced-motion`（约 400 行 / 10KB） |
+| `assets/live2d/dsh-pet/media/` | 114 条透明 WebP 动图 + `idle.png` 海报 |
+| `assets/live2d/dsh-pet/sound/` | 点击音效 `click-duck.wav`（30KB） |
+| `templates/dsh-pet.html` | 挂件 DOM、114 个 `data-anim-*` 动作清单（生成区） |
+| `templates/layout.html` | CSS / JS 引用 + `{% include %}` |
+| `change/convert_all.py` | 素材批量转换 + `--emit` 代码生成 |
+
+## 九、可调参数
+
+- **体积 / 流畅度**：`convert_all.py` 顶部 `FPS`（8）、`QUALITY`（60）、`COMPRESSION`（6）、`CHAIN` 里的缩放宽高与裁切窗口。
+- **动作与台词**：只改 `ACTIONS` 表，然后 `--emit`。台词留空数组即"只播动画不冒泡"。
+- **节日**：`dsh-pet.js` 里 `FESTIVALS`（`MM-DD → 动作键`）。农历节日按常见公历近似日放置，宁可早一天也别整年不出现。
+- **睡觉碎碎念**：`SLEEP_LINES`。
+- **闲置频率**：`scheduleIdleAct()` 里的 `24000 + Math.random() * 26000`（毫秒）。
+- **位置复位**：菜单「归位」，或清掉 `localStorage` 的 `dsh-pet:v1`。
+
+## 十、待办
+
+- 吃播目前是纯随机，还没做"饭点优先挑早餐/午餐/晚餐"。
+- 闲置太久不会自己睡着，需要手动点「睡觉」。
+- `assets/static/dsh-pet/` 是迁移前的旧副本，确认新路径没问题后可以删掉，免得构建时白复制一份 37MB。
+- 旧副本对应的 `/static/dsh-pet/` 目前仍会被构建输出，删目录即消失。

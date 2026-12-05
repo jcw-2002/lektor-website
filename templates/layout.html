@@ -7,6 +7,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="ie=edge">
   <link rel="stylesheet" href="{{ '/static/styles.css'|asseturl }}">
+  {# 大肥鱼桌宠（dsh-pet）挂件样式：纯静态挂件，素材为透明 WebP 动图。实现见 assets/live2d/dsh-pet/ #}
+  <link rel="stylesheet" href="{{ '/live2d/dsh-pet/dsh-pet.css'|asseturl }}">
   <link rel="stylesheet" href="{{ get_pygments_stylesheet()|url }}">
   <link rel="shortcut icon" href="{{ '/static/favicon.png'|asseturl }}">
   {# 首页标题用的衬线斜体（Instrument Serif）与等宽字体（JetBrains Mono），
@@ -165,5 +167,11 @@
        且 127.0.0.1 指向访问者自己的电脑而不是服务器。 -->
   <script type="module" src="{{ '/live2d/widget.js'|asseturl }}"
           data-model="{{ '/live2d/dafeiyu/c_0120.model3.json'|asseturl }}"></script>
+
+  <!-- 大肥鱼桌宠（dsh-pet）：右下角静态挂件，素材来自 PC2005-cloud/dsh-pet（MIT / 素材限非商业）。
+       纯 <img> 渲染透明 WebP 动图，无 Live2D、无后端通信；脚本原生加载，无需打包。
+       节点挂在 #pjax-container 之外，PJAX 切页不会重载。实现见 assets/live2d/dsh-pet/。 -->
+  {% include 'dsh-pet.html' %}
+  <script src="{{ '/live2d/dsh-pet/dsh-pet.js'|asseturl }}"></script>
 </body>
 </html>
