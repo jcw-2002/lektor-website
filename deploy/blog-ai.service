@@ -1,0 +1,27 @@
+[Unit]
+Description=Blog AI Copilot Retrieval API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wjc
+Group=wjc
+WorkingDirectory=/home/wjc/blog_copilot
+EnvironmentFile=-/home/wjc/blog_copilot/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=MALLOC_ARENA_MAX=2
+ExecStart=/home/wjc/blog_copilot/.venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8002 --workers 1
+Restart=always
+RestartSec=3
+MemoryHigh=180M
+MemoryMax=250M
+MemorySwapMax=0
+LimitNOFILE=4096
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

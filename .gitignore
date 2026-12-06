@@ -20,3 +20,9 @@ dist_blog_data/
 dist/
 _build/
 
+# AI Copilot 知识库产物：GitHub Actions 构建，必须保持单文件
+knowledge.db
+*.db-wal
+*.db-shm
+*.db-journal
+

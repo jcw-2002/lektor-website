@@ -80,3 +80,128 @@ jobs:
           REMOTE_HOST: ${{ secrets.SERVER_IP }}
           REMOTE_USER: ${{ secrets.SERVER_USER }}
           TARGET: "/home/wjc/blog_data"
+
+  # 只在 content/、解析/切分/建库代码、模型定义或本 workflow 变化时重建知识库。
+  # 纯 CSS / 模板 / 图片改动不会触发，避免浪费 Embedding API 额度和 CI 时间。
+  detect-kb-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check KB-related changes
+        id: check
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          before="${{ github.event.before }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] \
+            || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+            before="HEAD~1"
+          fi
+
+          changed="$(git diff --name-only "$before" "${{ github.sha }}" || true)"
+          printf '%s\n' "$changed"
+
+          if printf '%s\n' "$changed" | grep -E '^(content/|rag_builder/|models/|requirements-builder\.txt$|\.github/workflows/)'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-knowledge-db:
+    needs: [detect-kb-changes, build-and-deploy]
+    if: needs.detect-kb-changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install builder dependencies
+        run: |
+          uv venv
+          uv pip install -r requirements-builder.txt
+
+      - name: Setup SSH key
+        shell: bash
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' '${{ secrets.SERVER_SSH_KEY }}' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ secrets.SERVER_IP }}" >> ~/.ssh/known_hosts
+
+      # Step A：拉取线上基准库。首次部署没有 knowledge.db 时从空库开始。
+      - name: Pull baseline knowledge.db
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMOTE_DIR="/home/wjc/blog_copilot"
+          REMOTE="${{ secrets.SERVER_USER }}@${{ secrets.SERVER_IP }}"
+          SSH="ssh -i ~/.ssh/deploy_key"
+
+          $SSH "$REMOTE" "mkdir -p $REMOTE_DIR"
+          if $SSH "$REMOTE" "test -f $REMOTE_DIR/knowledge.db"; then
+            rsync -avz -e "ssh -i ~/.ssh/deploy_key" \
+              "$REMOTE:$REMOTE_DIR/knowledge.db" ./knowledge.db
+          else
+            echo "[info] 线上暂无 knowledge.db，从空库开始全量构建"
+            rm -f ./knowledge.db
+          fi
+
+      # Step B：增量构建。未变化文章不会调用 Embedding API。
+      - name: Build knowledge.db incrementally
+        shell: bash
+        env:
+          EMBEDDING_API_BASE: ${{ secrets.EMBEDDING_API_BASE }}
+          EMBEDDING_API_KEY: ${{ secrets.EMBEDDING_API_KEY }}
+          EMBEDDING_MODEL: ${{ secrets.EMBEDDING_MODEL || 'BAAI/bge-m3' }}
+          EMBEDDING_DIM: ${{ secrets.EMBEDDING_DIM || '1024' }}
+        run: |
+          set -euo pipefail
+          test -n "$EMBEDDING_API_BASE"
+          test -n "$EMBEDDING_API_KEY"
+          .venv/bin/python -m rag_builder.build_kb --db ./knowledge.db
+
+      # Step C：先传 .tmp，再 SSH mv 原子替换，避免服务读到半个文件。
+      - name: Deploy knowledge.db atomically
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMOTE_DIR="/home/wjc/blog_copilot"
+          REMOTE="${{ secrets.SERVER_USER }}@${{ secrets.SERVER_IP }}"
+
+          rsync -avz --chmod=F644 -e "ssh -i ~/.ssh/deploy_key" \
+            ./knowledge.db "$REMOTE:$REMOTE_DIR/knowledge.db.tmp"
+
+          ssh -i ~/.ssh/deploy_key "$REMOTE" \
+            "mv -f $REMOTE_DIR/knowledge.db.tmp $REMOTE_DIR/knowledge.db && stat -c 'inode=%i mtime=%y' $REMOTE_DIR/knowledge.db"
+
+      # Step D：FastAPI 下一次请求会自动感知 inode/mtime 变化并重开连接。
+      - name: Probe online health
+        shell: bash
+        run: |
+          set -euo pipefail
+          HEALTH=""
+          for i in 1 2 3 4 5; do
+            if HEALTH="$(curl -fsS https://wanjc.top/ai/health)"; then
+              break
+            fi
+            sleep 2
+          done
+          test -n "$HEALTH"
+          printf '%s\n' "$HEALTH" | jq '{status, db: {articles: .db.articles, chunks: .db.chunks, inode: .db.inode, mtime: .db.mtime}, rss_mb}'
