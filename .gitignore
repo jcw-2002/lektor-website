@@ -26,3 +26,5 @@ knowledge.db
 *.db-shm
 *.db-journal
 
+.env
+

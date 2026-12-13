@@ -1,0 +1,169 @@
+title: 大肥鱼 AI Copilot 第三阶段：防刷、双层缓存与内存隔离
+---
+summary: 第三阶段把站内 AI Copilot 推到可长期公网运行：Nginx 限流限并发 + 标准 429 JSON、FastAPI 单 IP 滑窗与每日熔断、L1 内存 + L2 logs.db 双层问答缓存与 SSE 打字机回放、Token 级记账与零成本本地降级，并修掉了 LangChain 聚合导致 Token 虚高近百倍的记账 Bug；部署侧用 systemd cgroup 把进程内存关进 220MB 的笼子里。
+---
+pub_date: 2026-12-14
+---
+author: jcw
+---
+body:
+
+#### text-block ####
+text:
+
+> 涉及目录：`agent/whale_agent`（FastAPI + LangGraph + SQLite 后端）、`deploy/`（Nginx 与 systemd 配置）、`scripts/verify_stage3.py`（自动化压测脚本）。
+
+前段时间刚把博客的 AI 助手「大肥鱼」接到第二阶段：用 `LangGraph` + `knowledge.db`（FTS5 + `sqlite-vec` 混合检索）实现会读博客原文、能联动 PJAX 跳页和 Live2D 动作的站内 Copilot（详见前两篇 [PJAX 局部跳转改造](/update/2026/11/pjax-navigation/) 和 [接入博客知识库](/update/2026/11/ai-blog-knowledge-base/)）。
+
+但功能跑通只是「玩具级上线」。我的云服务器只有 **2 核 2G**，上面还同时跑着 Nginx 博客静态站和 `dufs` 私人网盘。如果 AI 后端直接裸奔上公网，很容易出现两个致命问题：
+
+1. 被扫描器或恶意脚本刷接口，外部 LLM API 账单直接原地起飞；
+2. 单次检索或对话缓存失控导致 OOM，把整台机器上的博客和网盘一起拖垮。
+
+这次第三阶段改造的思路依然克制：**不引入 Redis，不加载本地 PyTorch 模型**，继续死磕 **FastAPI 单进程异步 + SQLite 全家桶 + Nginx + systemd**，给后端穿上「防弹衣（防护）」「加速靴（缓存）」和「紧身衣（内存隔离）」。
+
+## 一、总体改造思路：从外到内四道防线
+
+整条请求链路现在变成了这样：
+
+```text
+访客请求 (POST /api/chat)
+  │
+  ▼
+[1. Nginx 外层入口]  limit_req (6r/m) + limit_conn (并发≤2) ──▶ 超限直接返回 429 JSON
+  │
+  ▼
+[2. FastAPI 限流层]  单 IP 滑窗 + 每日请求上限 + 输入长度硬截断
+  │
+  ▼
+[3. 双层问答缓存]    L1 内存 LRU (100条) -> L2 logs.db (cache_entry) ──▶ 命中则 15ms 打字机秒回
+  │ (未命中)
+  ▼
+[4. Token 全局熔断]  超 DAILY_TOKEN_LIMIT? ──▶ 跳过 LLM，走本地 FTS5 / 最新文章降级卡片
+  │ (额度充足)
+  ▼
+[5. LangGraph Agent] 共享 httpx 连接池 + 有界 Checkpointer -> 流式推送并旁路写缓存/记账
+```
+
+## 二、内存止血与 SQLite / HTTP 底座加固
+
+在加功能之前，先对第二阶段的代码做了一轮内存审计，居然真抓出几个容易在长期运行后慢慢涨内存的隐藏隐患：
+
+1. **旧 `BlogStore` 回退缓存无上限**：主源虽然切到了 `knowledge.db`，但旧的 `BlogStore` 作为回退源仍然保留。排查时发现它内部的 `_body_cache` 是一个**无上限的普通 `dict`**——一旦触发回退检索遍历文章，就会把全站 Markdown 正文长期留在内存里。这次改成了 `OrderedDict` 实现的有界 LRU（默认最多保留 8 篇，可配 `0` 完全按需读取）。
+2. **`Checkpointer` 会话状态控量**：确认 `BoundedMemorySaver` 使用有界 LRU（默认上限 100 个 `thread_id`）并补充了健康统计，避免长周期运行下会话历史无限累积。
+3. **统一 `httpx.AsyncClient` 连接池**：原本 Embedding 和 Rerank 共用了一个客户端，但 LangChain 的 `ChatOpenAI` 没有注入共享池，会自己再建一套连接池。新增 `app/core/http.py` 作为进程级单例（限制 `max_connections=20, max_keepalive_connections=10`），通过参数探测注入 `ChatOpenAI(http_async_client=...)`，由 FastAPI `lifespan` 统一回收。
+4. **物理隔离 `logs.db` 与禁用 SQLite `mmap`**：保持 `knowledge.db` 纯只读，新建独立的 `logs.db`（WAL 模式 + 有界异步写队列 + 单 writer task），存放运行日志、每日 Token 账本与问答缓存。这样 GitHub Actions 覆盖更新 `knowledge.db` 时，完全不影响正在写入的 `logs.db`。
+
+顺带记一个 **cgroup v2 的坑**：两个库在初始化时都显式加上了这两行。
+
+```sql
+PRAGMA mmap_size = 0;
+PRAGMA cache_size = -8000;
+```
+
+在现代 Linux 的 systemd cgroup v2 下，mmap 映射的文件页缓存会被计入服务的 `MemoryMax` 限额。把 `mmap` 关掉并把 SQLite 页缓存锁死在 8 MiB，才能防止随着知识库变大误触 OOM。
+
+## 三、Token 级记账、全局熔断与优雅降级
+
+请求数限流防不住「单次超大 Prompt」或「高消耗长回复」，所以必须补上 **Token 级的总账熔断**。
+
+### 1. 关键直写通道记账
+
+在 `logs.db` 新增 `daily_token_usage` 表。普通运行日志走有界队列（队列满可丢弃以保内存），但 **Token 账本绕过队列**，直接走同一把异步 `_db_lock` 原子累加（`ON CONFLICT DO UPDATE`），确保绝不丢账；服务重启时自动从 `logs.db` 恢复当日已用额度。
+
+### 2. 真实踩坑：一句「你是谁」记出 351,450 Token？！
+
+这是本次改造抓到的最刺激的一个 Bug。刚接完记账在本地试跑时，我就问了一句「你是谁」（回答才 197 个字），刷新 `/health` 一看当日已用 Token 居然直接飙到了 **`351,450`**，当场把 20 万的熔断开关给干穿了。
+
+排查后发现根源不在自己的累加逻辑，而在于 **上游流式接口 + LangChain `AIMessageChunk` 的叠加效应**：
+
+- 硅基流动（SiliconFlow）在流式输出时，**每一个 chunk 上都带有累计 `usage` 快照**（比如输入约 1,700，输出从 1 涨到 132）；
+- LangGraph 在 `on_chat_model_end` 阶段输出的 `data.output` 是通过 `AIMessageChunk.__add__` 把所有 chunk 逐一相加聚合出来的——这就导致 `on_chat_model_end` 里的 `usage_metadata` 变成了**所有 chunk 快照之和（近似二次方膨胀）**。
+
+**解法**：在 `app/agent/graph.py` 新增 `_RunUsage`，把 `on_chat_model_stream` 和 `on_chat_model_end` 两个阶段的用量**分开记录**，同一 `run_id` 内一律取 `max` 覆盖，只有跨 `run_id`（ReAct 多轮调工具）才求和：
+
+- 优先采信流式阶段末尾的最大快照；
+- 若检测到 `end` 聚合值远大于流式值，直接判定为「逐 chunk 求和放大」并丢弃；
+- 若遇到客户端中途断开 SSE 或上游不返回 usage，则在 `finally` 块按字符数 `1.5` 倍做兜底估算。
+
+另外补了两个细节：`total_tokens` 只在缺少分项时用来补齐，绝不叠加到已知项上；每轮结束打一条 INFO 日志，把 `prompt / completion / 合计 / LLM 调用次数 / 疑似膨胀次数` 一次性记下来，方便事后核对量级。
+
+修完重测同一句「你是谁」，记账立刻回落到了正常的 **`prompt=4536, completion=132, 合计=4668`**。
+
+### 3. 熔断后的零成本本地降级
+
+当达到每日 `DAILY_TOKEN_LIMIT` 后，请求不再报错 500，而是**跳过 LangGraph、Embedding 和 Rerank**：
+
+- 先查本地回答缓存，命中照样秒回；
+- 未命中则仅用 `knowledge.db` 的 FTS5 做纯本地关键词检索；
+- **另一个踩坑顺手修掉**：像「最新的更新文章讲了什么」这类不含具体技术名词的提问，FTS5 BM25 会搜不到任何结果。因此补了一个 `latest_articles_fallback(limit=3)`，当关键词未命中时自动从 `knowledge.db` 按 `pub_date DESC` 捞出最新的 3 篇文章卡片，`knowledge.db` 不可用时再退回 `BlogStore` 内存索引。
+
+降级文案也按命中情况分了三档，配上看板娘的「晕晕」动作，保证体验不断层：
+
+| 检索情况 | 文案 |
+|---|---|
+| FTS5 关键词命中 | 先用本地索引帮你翻出这几篇相关文章~ |
+| FTS5 未命中、兜底出最新文章 | 本地关键词没直接匹配到，先为你推荐站里最新的几篇文章~ |
+| 全为空 | 暂时没翻到匹配的文章，可以点页面目录逛逛~ |
+
+## 四、上下文感知双层缓存与 SSE 秒回
+
+为了省掉「你是谁」「这个博客怎么搭的」这类高频固定问题的开销，在进入 LangGraph 之前加了一层 **完整回答缓存（L1 内存 LRU 100 条 + L2 `logs.db` 持久化）**。
+
+先说防串台，它由四条约束叠加保证：
+
+- **多轮对话保护**：`history` 非空时默认跳过回答缓存，避免「它为什么这么设计？」这类追问误命中首轮缓存（后续对「你是谁」等完全自包含的高频问法可按白名单放行）。
+- **PJAX 页面隔离**：若问题包含「这篇」「本文」「当前」等指代词，Cache Key 强制绑定 `page_url`；否则归一为全局通用问题。
+- **知识库版本联动**：Cache Key 绑定 `knowledge.db` 的 `inode:mtime_ns`。博客一发新文章触发热更新，旧缓存自动失效。
+- **防污染写入**：只有 LangGraph 完整走到 `done`、未报错且未被前端中途取消时才写入缓存；降级回复与限流提示绝不入库。
+
+命中后走 **SSE 打字机回放**：缓存里保存的是完整的 `full_text`、`citations` 和 `actions`。回放时用异步生成器按 4~6 字 + `15ms` 间隔流式吐出 `event: delta`，最后原样补发 `citation` 卡片和 `action` 指令，前端 PJAX 跳转与看板娘动作感知不到任何差异。
+
+## 五、Nginx 入口防护与 systemd 内存紧身衣
+
+光靠 Python 进程自己限流还不够，公网日志里每天都有扫描器在扫 `/api/.env`、`/api/mcp`、`/api/tags`。最后在部署层补上了两道硬护栏。
+
+### 1. Nginx 外层限流（`http {}` + `location ^~ /api/`）
+
+- 用 `$binary_remote_addr`（不轻信可伪造的请求头）做速率限制（`6r/m`，`burst=3 nodelay`）与并发 SSE 连接数限制（单 IP 最多 2 条长连接，防慢速连接耗尽后端）。
+- 有一个语法坑：`limit_req_zone` 和 `limit_conn_zone` 是 `http {}` 级指令，写进 `server {}` 或 `location {}` 会直接让 `nginx -t` 报错。所以 zone 定义单独拆到 `deploy/nginx-http-zones.conf`，`location` 片段只负责 `limit_req` / `limit_conn` 引用。
+- 两者的默认状态码都是 `503`，会让前端误以为服务故障，这里显式改成 `429`，再配合命名 location `@whale_api_429` 返回标准 JSON 与 `Retry-After`，避免前端在限流时傻等流解析。
+
+```nginx
+# http {} 里
+limit_req_zone  $binary_remote_addr zone=whale_api_chat:10m rate=6r/m;
+limit_conn_zone $binary_remote_addr zone=whale_api_conn:10m;
+
+# server {} 里的 /api/ 片段
+limit_req zone=whale_api_chat burst=3 nodelay;
+limit_conn whale_api_conn 2;
+limit_req_status 429;
+limit_conn_status 429;
+error_page 429 = @whale_api_429;
+```
+
+### 2. systemd cgroup 隔离
+
+- 强制 `uvicorn --workers 1 --limit-concurrency 30`：单 worker 是前提（`MemorySaver`、回答缓存、限流计数全是进程内单例），并发上限则守住「请求排队不会把内存撑爆」的底线；
+- 注入关键环境变量 **`MALLOC_ARENA_MAX=2`**，抑制异步线程池（如 `aiosqlite`）在 Linux glibc 下产生过多 malloc arena 导致 RSS 虚高；
+- 配置 `MemoryHigh=160M` 与 `MemoryMax=220M`：前者是软限，超了先回压回收；后者是硬限，超了只杀本服务并 `Restart=on-failure` 拉起。即便发生极端内存异常，内核也只会重启 `whale-agent` 自己，绝对不连累同机的 Nginx 和 `dufs`。
+
+```ini
+ExecStart=... uvicorn main:app --host 127.0.0.1 --port 8000 \
+          --workers 1 --limit-concurrency 30 --timeout-keep-alive 15
+Environment=MALLOC_ARENA_MAX=2
+Environment=PYTHONUNBUFFERED=1
+MemoryHigh=160M
+MemoryMax=220M
+Restart=on-failure
+RestartSec=3
+```
+
+## 六、验证结果与后续计划
+
+- **离线缓存冒烟测试**：覆盖 L1 精确命中、清 L1 后 L2 回填、0.85 阈值 2-gram 相似匹配、`kb_version` 隔离、`page_url` 隔离、LRU 淘汰 6 项断言全部通过。
+- **本地联调验证**：修复 LangChain `AIMessageChunk` 聚合导致的 Token 二次方膨胀后，单轮「你是谁」记账从 `351,450` 恢复为 `4,668`；两轮复杂工具调用记账 `13,764`；熔断降级可稳定兜底 3 张最新文章卡片。
+- **压测脚本**：新增 `scripts/verify_stage3.py`，用 `httpx` + `asyncio` 跑三个场景——5 个不同 `X-Real-IP` 并发回放同一条缓存问题并统计 TTFT 与 SSE 帧完整性、同一 IP 连发验证限流闸门、压测前中后三次采样 `/health` 的 `rss_mb` / `qa_cache` / `token_quota` / `checkpointer`。
+- **服务器压测与内存水位**：待补充，跑完 `verify_stage3.py` 后填入线上实测的空闲 RSS 与并发峰值。
+
+第三阶段完成后，大肥鱼终于不再是「祈祷别被刷、祈祷别 OOM」的状态了。接下来的**第四阶段**，会把重心放到 **LLMOps 可观测性与评测闭环**上：把每次对话的 TTFT、检索耗时与用户「有用/没用」反馈落进 `logs.db`，攒出 Golden Dataset 跑离线评测，用量化指标继续打磨检索切分和回答质量。
