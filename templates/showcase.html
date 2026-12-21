@@ -22,10 +22,18 @@
         <a href="{{ project|url }}">
           <h2>{{ project.name }}</h2>
           {% if project.cover_image %}
-            {% set image = project.attachments.get(project.cover_image) %}
-            <div class="frame">
-              <img src="{{ image.thumbnail(480)|url }}" alt="">
-            </div>
+            {% set cover = project.cover_image %}
+            {% if cover.startswith('http://') or cover.startswith('https://') %}
+              {% set img_src = cover %}
+            {% else %}
+              {% set image = project.attachments.get(cover) %}
+              {% set img_src = image.thumbnail(480)|url if image else none %}
+            {% endif %}
+            {% if img_src %}
+              <div class="frame">
+                <img src="{{ img_src }}" alt="">
+              </div>
+            {% endif %}
           {% endif %}
         </a>
       </div>

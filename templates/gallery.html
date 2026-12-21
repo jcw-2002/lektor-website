@@ -42,12 +42,17 @@
         <div class="gallery-item">
           <a href="{{ target_href }}"{{ target_attrs | safe }}>
             <h2 title="{{ item.name or item.title or item._path }}">{{ item.name or item.title or item._path }}</h2>
-            {% set img = item.attachments.images.first()
-                 if not item.cover_image
-                 else item.attachments.get(item.cover_image) %}
-            {% if img %}
+            {% set cover = item.cover_image %}
+            {% set is_external = cover and (cover.startswith('http://') or cover.startswith('https://')) %}
+            {% if is_external %}
+              {% set img_src = cover %}
+            {% else %}
+              {% set img = item.attachments.images.first() if not cover else item.attachments.get(cover) %}
+              {% set img_src = img.thumbnail(480)|url if img else none %}
+            {% endif %}
+            {% if img_src %}
               <div class="frame">
-                <img src="{{ img.thumbnail(480)|url }}" alt="">
+                <img src="{{ img_src }}" alt="">
               </div>
             {% endif %}
           </a>
