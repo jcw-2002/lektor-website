@@ -1,0 +1,104 @@
+title: 图片墙新增隐私照片：本地加密、浏览器解密、逐张懒加载
+---
+summary: 静态 Lektor 博客无法依赖后端鉴权，于是采用“本地加密后提交密文 + 浏览器 Web Crypto 原生解密”的方案。支持按组设置不同密码、图片自动压缩去 EXIF、右上角锁图标弹窗解锁，以及按视口懒加载并逐张显示。
+---
+pub_date: 2026-12-23
+---
+author: jcw
+---
+body:
+
+#### text-block ####
+text:
+
+> 项目路径：`f:\program\blog\lektor-website`
+> 部署链路：本地加密生成密文 -> Git 提交密文 -> GitHub Actions 构建 -> Nginx 静态服务。
+
+## 一、需求与约束
+
+图片墙除了公开照片，还想放一些受密码保护的隐私照片：
+
+1. 不同相册可以有不同密码，输入密码后只显示对应的那一组图片；
+2. 保持纯静态，不引入后端服务、数据库或第三方前端加密库；
+3. 明文原图、密码配置绝对不能进入 Git、Lektor 构建产物或服务器；
+4. 入口不能太显眼：图片墙区域右上角只放一个锁图标，点击后弹窗输入密码；
+5. 照片多时要加载快：按需懒加载，解密完成一张就立即显示一张。
+
+## 二、整体方案
+
+采用“构建前本地加密，部署后浏览器原生解密”：
+
+- 本地把 `private_src/` 下的原图整理后加密，输出到 `assets/private/`；
+- 每组相册的清单文件名为 `SHA-256("lektor-private-gallery:v1:" + 密码)` 前 32 位，路径为 `manifests/<hash>.json.enc`；
+- 清单记录随机 UUID 文件名的密文图片、MIME、宽高和可选标题；每张图片单独加密为 `blobs/<uuid>.enc`；
+- 加密格式：`[16B salt][12B iv][AES-GCM 密文 + 16B tag]`，密钥用 `PBKDF2-HMAC-SHA256`（100,000 次迭代）派生；
+- 浏览器输入密码后先算清单哈希并拉取清单，再用 Web Crypto API 的 `PBKDF2 + AES-GCM` 解密，密码只在本机内存中使用，不写入任何存储。
+
+明文目录 `private_src/`、`private_config.json` 和 `.private_cache.json` 全部写入 `.gitignore`，只提交 `assets/private/` 下的密文。
+
+## 三、本地加密脚本
+
+`scripts/encrypt_private.py` 负责压缩、去 EXIF 与加密：
+
+- `options.compress` 开启自动压缩，默认转为 `webp`（也支持 `jpg`），按 `max_side` 限制最大边并按 `jpeg_quality` 控制质量；
+- 先写临时文件并校验压缩结果可正常打开，再覆盖原路径或生成新文件，最后才删除未压缩大图；
+- 压缩后反而更大的小图保留原文件，避免越压越糊；已经符合目标格式且尺寸达标的文件直接跳过，不重复有损压缩；
+- 目标文件已存在或遇到无法识别的格式、缺少 Pillow 时，只打印警告并保留原图，绝不删除；
+- `--dry-run` 只预览将压缩和删除的文件，不修改 `private_src/`、`assets/private/` 和缓存；
+- `captions` 支持继续用压缩前的原文件名作键，例如 `photo.png` 压缩成 `photo.webp` 后标题仍会自动匹配；
+- 自动清理已从配置移除的照片或分组对应的旧密文；
+- 默认使用 Pillow，HEIC 原图若需要压缩需额外安装 `pillow-heif`，未安装时会安全跳过压缩和删除。
+
+依赖 `cryptography` 和 `Pillow` 已加入 `pyproject.toml` 与 `uv.lock`。常用命令：
+
+```powershell
+uv run python scripts/encrypt_private.py --dry-run
+uv run python scripts/encrypt_private.py
+```
+
+多组照片在 `private_config.json` 的 `groups` 数组里分别配置密码和目录；不同组不能使用相同密码，否则清单哈希会互相覆盖。若希望一个密码解锁多组照片，把它们放进同一个分组目录即可。
+
+## 四、前端交互与性能
+
+原有图片墙入口 `/img/` 右上角只显示一个小锁图标，不直接暴露密码输入框：
+
+1. 点击锁图标弹出密码框，支持确认、取消、点击遮罩和 `Esc` 关闭；
+2. 密码错误时提示“密码错误或没有对应的隐私照片”；
+3. 清单验证通过后立即关闭弹窗，按清单里的宽高先生成 `.img-wall` 占位网格；
+4. 使用 `IntersectionObserver` 懒加载，只有进入视口附近（预加载边距 400px）的图片才发起解密；
+5. 最多 4 张并发解密，每完成一张立刻替换对应占位并显示，单张失败只显示“解密失败”不影响其他照片；
+6. 点击“锁定 / 清空”或切换密码时，用 `AbortController` 取消进行中的请求、断开观察器、移除图片 DOM，并用 `URL.revokeObjectURL()` 释放内存。
+
+动态插入的标题只通过 `title` / `alt` 属性设置，不使用 `innerHTML`；PJAX 切页后也能重新初始化并清理旧的 Blob URL。
+
+## 五、部署与缓存
+
+GitHub Actions 的构建部署流程无需修改：提交 `assets/private/` 后，Lektor 会自动把密文复制到 `dist/private/`，现有 workflow 照常构建并同步到服务器。
+
+Nginx 侧建议把清单和图片分开缓存：
+
+```nginx
+location ^~ /private/manifests/ {
+    autoindex off;
+    try_files $uri =404;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    default_type application/octet-stream;
+}
+
+location ^~ /private/blobs/ {
+    autoindex off;
+    try_files $uri =404;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    default_type application/octet-stream;
+}
+```
+
+清单可能随照片更新而变化，必须每次取最新；图片密文使用随机 UUID 且内容不可变，可以长期缓存，重复解锁同一组照片时只需本地重新解密，减少重复下载。
+
+## 六、验证
+
+- 加密脚本：多分组、不同密码、增量复用、删除清理、全量重建、自动压缩去 EXIF、保留更大结果、Pillow 不可用时不删除等场景均验证通过；
+- 前端：无头 Chrome 实测错误密码、正确密码解锁、占位网格、懒加载、并发逐张显示、单张失败占位、锁定释放 Blob URL、再次解锁；
+- 构建：`lektor build -f webpack --output-path ./dist` 正常生成 `/private/` 与更新后的 `private-gallery.js`。
