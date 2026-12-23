@@ -5,6 +5,7 @@ description = "The getlektor.com website"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "cryptography>=51.0.1",
     "lektor~=3.4.0b13",
     "lektor-atom>=0.4.0",
     "lektor-blog-archive",
@@ -18,6 +19,7 @@ dependencies = [
     "lektor-slugify>=0.4",
     "lektor-tags>=0.5.2",
     "lektor-webpack-support>=0.6.0",
+    "pillow>=12.3.0",
 ]
 
 [tool.uv]

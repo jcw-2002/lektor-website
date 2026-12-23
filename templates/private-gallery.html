@@ -1,0 +1,31 @@
+<section id="private-gallery" class="private-gallery" data-base="{{ '/private/'|url }}" data-pagefind-ignore>
+  <button type="button" class="private-gallery-trigger" data-action="open"
+    aria-label="输入密码查看隐私照片" title="隐私照片">
+    <i class="fa fa-lock" aria-hidden="true"></i>
+  </button>
+
+  <div class="private-gallery-modal" hidden>
+    <div class="private-gallery-backdrop" data-action="close"></div>
+    <form class="private-gallery-dialog" autocomplete="off" role="dialog" aria-modal="true"
+      aria-labelledby="private-gallery-title">
+      <h3 id="private-gallery-title">隐私照片</h3>
+      <p class="private-gallery-hint">输入对应密码查看该组照片，密码仅在本机浏览器中用于解密。</p>
+      <label class="sr-only" for="private-gallery-password">隐私照片密码</label>
+      <input id="private-gallery-password" class="form-control" type="password" name="password"
+        placeholder="输入密码" autocomplete="new-password" autocapitalize="off" spellcheck="false" required>
+      <p class="private-gallery-status" role="status" aria-live="polite"></p>
+      <div class="private-gallery-dialog-actions">
+        <button class="btn btn-default" type="button" data-action="close">取消</button>
+        <button class="btn btn-primary" type="submit" data-action="unlock">确认</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="private-gallery-panel" hidden>
+    <div class="private-gallery-toolbar">
+      <span class="private-gallery-info"></span>
+      <button class="private-gallery-clear" type="button" data-action="lock">锁定 / 清空</button>
+    </div>
+    <div class="private-gallery-result" aria-live="polite"></div>
+  </div>
+</section>

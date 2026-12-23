@@ -160,6 +160,9 @@
        首屏不加载索引；结果以列表框展示在搜索框下方，不跳转独立搜索页。 -->
   <script type="module" src="{{ '/js/nav-search.js'|asseturl }}"></script>
 
+  <!-- 隐私照片解锁：仅在存在 #private-gallery 的页面生效，兼容 PJAX 切页并负责释放 Blob URL。 -->
+  <script src="{{ '/js/private-gallery.js'|asseturl }}" defer></script>
+
   <!-- Live2D 看板娘：入口 assets/live2d/widget.js，内部按组件拆到 assets/live2d/js/。
        type="module" 是必须的（入口用 import 装配各组件），浏览器原生加载，无需打包。 -->
   <!-- 不写 data-chat-api：widget.js 默认走同源 /api/chat，由 Nginx 反代到后端。

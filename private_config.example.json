@@ -1,0 +1,19 @@
+{
+  "_comment": "compress=true 时会自动把 private_src 中未压缩大图压缩为 format 指定格式（webp/jpg）并去 EXIF，校验压缩结果可正常打开后删除原图；压缩后更大的会保留原文件。captions 的键可继续使用压缩前的原文件名（如 photo.png 压缩成 photo.webp 后仍会自动匹配）。",
+  "options": {
+    "compress": true,
+    "format": "webp",
+    "max_side": 2560,
+    "jpeg_quality": 85
+  },
+  "groups": [
+    {
+      "name": "示例相册",
+      "password": "CHANGE_ME_STRONG_PASSWORD",
+      "dir": "private_src/album-a",
+      "captions": {
+        "photo-1.jpg": "可选图片说明"
+      }
+    }
+  ]
+}

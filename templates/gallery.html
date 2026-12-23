@@ -12,6 +12,8 @@
   {{ super() }}
 {% endblock %}
 {% block body %}
+  {# 图片墙入口页包裹一层相对定位容器，供右上角隐私照片锁图标定位；密文由本地脚本输出到 assets/private/ #}
+  {% if this._path == '/img' %}<div class="img-wall-shell">{% endif %}
   {% if this.parent and this.parent != site.root %}
     <div class="showcase-site back-link" data-pagefind-ignore>
       <a href="{{ this.parent|url }}">« Back to {{ this.parent.name or 'Gallery' }}</a>
@@ -61,5 +63,10 @@
     </div>
   {% else %}
     <p><em>This gallery is empty. Add sub-pages inside it.</em></p>
+  {% endif %}
+
+  {% if this._path == '/img' %}
+    {% include 'private-gallery.html' %}
+  </div>
   {% endif %}
 {% endblock %}

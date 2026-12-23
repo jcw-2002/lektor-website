@@ -28,3 +28,8 @@ knowledge.db
 
 .env
 
+# 隐私照片：明文原图、密码配置与本地增量缓存永不入库（密文产物在 assets/private/，需要提交）
+private_src/
+private_config.json
+.private_cache.json
+
